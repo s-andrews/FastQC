@@ -132,9 +132,7 @@ final class InflaterMembers {
 		bufferOffset += pos;
 		pos = 0;
 		end = unread;
-		byte [] data = source.read(bufferOffset + end, BUFFER - end);
-		int n = data.length;
-		System.arraycopy(data, 0, buffer, end, n);
+		int n = source.read(bufferOffset + end, buffer, end, BUFFER - end);
 		if (n < BUFFER - unread) eof = true;
 		end += n;
 		return n > 0;
