@@ -231,9 +231,7 @@ public class FastQFile implements SequenceFile {
 				break;
 			}
 
-			String id = new String(idLine, CHARSET);
-
-			if (!id.startsWith("@")) {
+			if (idLine[0] != '@') {
 				nextSequence = null;
 				throw new SequenceFormatException("ID line didn't start with '@' at line "+lineNumber);
 			}
@@ -247,10 +245,10 @@ public class FastQFile implements SequenceFile {
 				if (seq == null) throw new IOException("No more data, expected sequence, at line "+lineNumber);
 				++lineNumber;
 				// Then another id which we don't need
-				midLine = br.readLine();
+				midLine = br.readLineUnlessStartsWith('+');
 				if (midLine == null) throw new IOException("No more data, expected midline, at line "+lineNumber);
 				++lineNumber;
-				if (midLine.length == 0 || midLine[0] != '+') {
+				if (midLine != ByteLineReader.SKIPPED) {
 					throw new SequenceFormatException("Midline '"+new String(midLine, CHARSET)+"' didn't start with '+' at "+lineNumber);
 				}
 				// Then the quality string
@@ -272,11 +270,11 @@ public class FastQFile implements SequenceFile {
 
 			if (isColorspace()) {
 				String seqString = new String(seq, CHARSET);
-				nextSequence = new Sequence(this,convertColorspaceToBases(seqString.toUpperCase()), seqString.toUpperCase(), new String(quality, CHARSET), id);
+				nextSequence = new Sequence(this,convertColorspaceToBases(seqString.toUpperCase()), seqString.toUpperCase(), new String(quality, CHARSET), new String(idLine, CHARSET));
 			} 
 			else {
 				// The lines are fresh copies, so they can be upper cased in place and handed over
-				nextSequence = new Sequence(this, toUpperCase(seq), quality, id);
+				nextSequence = new Sequence(this, toUpperCase(seq), quality, idLine);
 			}
 
 			// If we're running in --casava mode then we will flag any sequences which
@@ -285,7 +283,7 @@ public class FastQFile implements SequenceFile {
 
 				// This is the test illumina suggest, but it's a bit flakey, and I'm not
 				// sure it's not going to catch things it shouldn't.
-				if (id.indexOf(":Y:") > 0) {
+				if (nextSequence.getID().indexOf(":Y:") > 0) {
 					nextSequence.setIsFiltered(true);
 				}
 			}
