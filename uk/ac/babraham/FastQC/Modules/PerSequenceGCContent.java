@@ -171,19 +171,18 @@ public class PerSequenceGCContent extends AbstractQCModule {
 		// encounter we need to reduce the number of models.  We can do this by
 		// rounding off the sequence once we get above a certain size
 		
-		// Count over the first seqLen bytes instead of copying them into a substring
-		byte [] seq = sequence.getSequenceBytes();
-		int seqLen = truncatedLength(seq.length);
+		String seq = truncateSequence(sequence);
+		int seqLen = seq.length();
 
 		if (seqLen == 0) return; // Ignore empty sequences
 		
 		
 		int thisSeqGCCount = 0;
-		// Bases are random, so count without branches which would mostly be mispredicted.
-		// The non-short-circuit '|' is deliberate: '||' would reintroduce a branch.
 		for (int i=0;i<seqLen;i++) {
-			byte b = seq[i];
-			thisSeqGCCount += (b == 'G' | b == 'C') ? 1 : 0;
+			char b = seq.charAt(i);
+			if (b == 'G' || b == 'C') {
+				++thisSeqGCCount;
+			}
 		}
 
 		if (seqLen >= cachedModels.length) {
@@ -209,20 +208,23 @@ public class PerSequenceGCContent extends AbstractQCModule {
 		
 	}
 	
-	/** The length of the start of the sequence we use. */
-	private static int truncatedLength (int length) {
+	private String truncateSequence (Sequence sequence) {
 		
-		// TODO: We should use a random chunk of sequence, rather
+		String seq = sequence.getSequence();
+		
+		// TODO: We should return a random chunk of sequence, rather
 		// than the start.
 		
-		if (length > 1000) {
-			return (length/1000)*1000;
+		if (seq.length() > 1000) {
+			int length = (seq.length()/1000)*1000;
+			return seq.substring(0, length);
 		}
-		if (length > 100) {
-			return (length/100)*100;
+		if (seq.length() > 100) {
+			int length = (seq.length()/100)*100;
+			return seq.substring(0, length);
 		}
 
-		return length;
+		return seq;
 		
 	}
 	
