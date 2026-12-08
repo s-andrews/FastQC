@@ -94,13 +94,10 @@ public class FastQFile implements SequenceFile {
 			// -5% on AVITI 2M reads, and it lets more processor threads pay off.
 			// The sequential paths use a 64 KB input buffer: the 512 byte default means
 			// one native read per 512 compressed bytes (wall -2% on 2M AVITI reads).
-			if (!Files.isRegularFile(file.toPath())) {
-				// Eg a named pipe (process substitution), which can only be read sequentially
+			if (!Files.isRegularFile(file.toPath()) || (config.threads != null && config.threads <= 1)) {
+				// Eg a named pipe (process substitution), which can only be read sequentially,
+				// or single-threaded as requested (decompressor() then reads inline)
 				br = new BufferedReader(new InputStreamReader(decompressor(config, new MultiMemberGZIPInputStream(fis, 64 * 1024))));
-			}
-			else if (config.threads != null && config.threads <= 1) {
-				// Single-threaded as requested: decompress inline on the reading thread
-				br = new BufferedReader(new InputStreamReader(new MultiMemberGZIPInputStream(fis, 64 * 1024)));
 			}
 			else {
 				// Decompress on several threads; the decoded output is still read in
