@@ -20,7 +20,6 @@
 package uk.ac.babraham.FastQC.Analysis;
 
 import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import uk.ac.babraham.FastQC.FastQCConfig;
 import uk.ac.babraham.FastQC.Modules.QCModule;
@@ -39,8 +38,8 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 	
 	private LinkedBlockingDeque<AnalysisRunner>queue = new LinkedBlockingDeque<AnalysisRunner>();
 	
-	private AtomicInteger availableSlots = new AtomicInteger(1);
-	private AtomicInteger usedSlots = new AtomicInteger(0);
+	private int availableSlots = 1;
+	private int usedSlots = 0;
 	private volatile int processorsPerFile = 0;
 
 	// Per-file pipeline = 1 reader + up to MAX_PROCESSORS_PER_FILE processor
@@ -81,7 +80,7 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 		}
 		processorsPerFile = totalThreads <= 1 ? 0 : Math.min(MAX_PROCESSORS_PER_FILE, totalThreads - 1);
 		int actualThreadsPerFile = processorsPerFile == 0 ? 1 : 1 + processorsPerFile;
-		availableSlots.set(Math.max(1, totalThreads / actualThreadsPerFile));
+		availableSlots = Math.max(1, totalThreads / actualThreadsPerFile);
 		notifyAll();
 	}
 
@@ -104,12 +103,12 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 			// notify for a change that doesn't free a slot). configure() doesn't
 			// notify, which is fine as it's called before any run is queued.
 			synchronized (this) {
-				while (availableSlots.intValue() <= usedSlots.intValue() || queue.isEmpty()) {
+				while (availableSlots <= usedSlots || queue.isEmpty()) {
 					try {
 						wait();
 					} catch (InterruptedException e) {}
 				}
-				usedSlots.incrementAndGet();
+				usedSlots++;
 				currentRun = queue.removeFirst();
 			}
 			// The lock only covers the handoff; the run (and its callbacks to
@@ -122,14 +121,14 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 
 	// A run finished (or failed, below): free its slot and wake the dispatcher.
 	public synchronized void analysisComplete(SequenceFile file, QCModule[] results) {
-		usedSlots.decrementAndGet();
+		usedSlots--;
 		notifyAll();
 	}
 
 	public void analysisUpdated(SequenceFile file, int sequencesProcessed, int percentComplete) {}
 
 	public synchronized void analysisExceptionReceived(SequenceFile file, Exception e) {
-		usedSlots.decrementAndGet();
+		usedSlots--;
 		notifyAll();
 	}
 
