@@ -154,6 +154,10 @@ def get_java_args():
         java_args.append("-Dsun.java2d.xrender=false")
 
 
+    # Also report how gzip input is decompressed (BGZF, or sequentially when parallel decoding doesn't work)
+    if options.debug:
+        java_args.append("-Drapidgzip.debug=true")
+
     write_debug("Java args are "+str(java_args))
 
     return java_args
