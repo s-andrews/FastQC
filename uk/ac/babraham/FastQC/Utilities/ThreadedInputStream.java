@@ -141,10 +141,6 @@ public class ThreadedInputStream extends InputStream {
 		return n;
 	}
 
-	public int available () {
-		return chunkLength - position;
-	}
-
 	/**
 	 * Stops the producer: interrupting it ends a blocked put(), and the
 	 * producer closes the wrapped stream itself, so close() never races with
