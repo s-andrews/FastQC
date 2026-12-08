@@ -14,6 +14,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
+import java.util.zip.DataFormatException;
+import java.util.zip.Inflater;
 import java.util.zip.ZipException;
 
 /**
@@ -62,6 +64,19 @@ import java.util.zip.ZipException;
  * Benefit: a 510MB AVITI file decompresses in 1.89s on 4 threads and 1.42s on
  * 8, vs 3.58s with GZIPInputStream, at ~2.3x zlib's total CPU.
  *
+ * BGZF (bgzip, and bcl2fastq by default) is decoded differently: its members are
+ * single final blocks, which the block finder doesn't look for, so speculation
+ * would fail on every chunk. Their headers give each member's size, so the reader
+ * groups whole members into batches which the workers decode with the JDK's
+ * native zlib (see {@link Bgzf}). A batch that fails, and anything after the last
+ * BGZF member, are decoded sequentially by {@link InflaterMembers}.
+ *
+ * Speculation can also fail on other files, e.g. small members without BSIZE.
+ * After GIVE_UP_AFTER chunks in a row are dropped, the workers stop, the current
+ * member is decoded sequentially to its end and the rest with InflaterMembers:
+ * no CPU is spent on speculation that doesn't work, and zlib is faster than
+ * DeflateDecoder on one thread.
+ *
  * Not thread safe, like any InputStream; needs random access, so not for pipes.
  */
 public final class RapidGzipInputStream extends InputStream {
@@ -77,6 +92,16 @@ public final class RapidGzipInputStream extends InputStream {
 	private static final int HEADER_SLACK = 1024;
 
 	private final FileChannel channel;
+	// The file, for debug messages
+	private final String name;
+
+	// -Drapidgzip.debug=true reports on stderr when a file isn't decoded the default way:
+	// BGZF, or decoded sequentially as parallel decoding didn't work
+	private static final boolean DEBUG = Boolean.getBoolean("rapidgzip.debug");
+
+	private void debug (String message) {
+		if (DEBUG) System.err.println("rapidgzip: " + name + ": " + message);
+	}
 	private final boolean closeChannel;
 	private final long fileSize;
 	private final int chunkSize;
@@ -118,6 +143,25 @@ public final class RapidGzipInputStream extends InputStream {
 	private int currentEnd;
 	private boolean closed = false;
 
+	// BGZF: batches of whole members, decoded in order of their start (see Bgzf)
+	private final boolean bgzf;
+	// File offset of the next member not in a batch yet, and whether there are no more BGZF members
+	private long nextMember = 0;
+	private boolean membersEnded = false;
+	private final ArrayDeque<Batch> batches = new ArrayDeque<Batch>();
+	private volatile long bgzfPosition = 0;
+	// Native inflaters of the pool threads, reset for each member
+	private final ThreadLocal<Inflater> inflaters = ThreadLocal.withInitial(() -> new Inflater(true));
+	// Output of a batch: buffer from the pool, and the length of the output in it
+	private record Output (byte [] data, int length) {}
+	private record Batch (long start, long end, Future<Output> output) {}
+
+	// Speculative chunks dropped in a row, to give up speculating (GIVE_UP_AFTER)
+	private int droppedInARow = 0;
+	// The rest of the data from tailStart, a member start, is decoded by tail once the output before it is read
+	private long tailStart = -1;
+	private volatile InflaterMembers tail = null;
+
 	/**
 	 * Opens a gzip file, checks its first header and starts decoding the first
 	 * chunks on {@code threads} worker threads.
@@ -126,11 +170,11 @@ public final class RapidGzipInputStream extends InputStream {
 	 * @throws EOFException if the file is empty
 	 */
 	public RapidGzipInputStream (Path file, int threads) throws IOException {
-		this(open(file, threads, DEFAULT_CHUNK_SIZE), true, threads, DEFAULT_CHUNK_SIZE);
+		this(open(file, threads, DEFAULT_CHUNK_SIZE), true, threads, DEFAULT_CHUNK_SIZE, file.toString());
 	}
 
 	public RapidGzipInputStream (Path file, int threads, int chunkSize) throws IOException {
-		this(open(file, threads, chunkSize), true, threads, chunkSize);
+		this(open(file, threads, chunkSize), true, threads, chunkSize, file.toString());
 	}
 
 	// Checks the arguments before opening the file, so that bad ones don't leak it
@@ -140,8 +184,9 @@ public final class RapidGzipInputStream extends InputStream {
 		return FileChannel.open(file, StandardOpenOption.READ);
 	}
 
-	private RapidGzipInputStream (FileChannel channel, boolean closeChannel, int threads, int chunkSize) throws IOException {
+	private RapidGzipInputStream (FileChannel channel, boolean closeChannel, int threads, int chunkSize, String name) throws IOException {
 		this.channel = channel;
+		this.name = name;
 		this.closeChannel = closeChannel;
 		try {
 			this.fileSize = channel.size();
@@ -167,6 +212,8 @@ public final class RapidGzipInputStream extends InputStream {
 			header.seek(0);
 			if (!GzipHeader.skip(header)) throw new ZipException("Not in GZIP format");
 			firstBlockBit = header.position();
+			byte [] first = readAt(0, HEADER_SLACK);
+			bgzf = Bgzf.memberLength(first, 0, first.length) > 0;
 		}
 		catch (IOException e) {
 			if (closeChannel) channel.close();
@@ -180,7 +227,11 @@ public final class RapidGzipInputStream extends InputStream {
 			t.setDaemon(true);
 			return t;
 		});
-		submitChunks();
+		if (bgzf) {
+			debug("BGZF, decoding members in parallel with zlib");
+			submitBatches();
+		}
+		else submitChunks();
 	}
 
 	/**
@@ -221,6 +272,7 @@ public final class RapidGzipInputStream extends InputStream {
 	// Chunks being decoded and chunks decoded but not yet read both hold their output,
 	// so both count against the in-flight limit
 	private void submitChunks () {
+		if (gaveUp || bgzf) return;
 		while (nextToSubmit < chunkCount && inFlight.size() + ordered.size() < inFlightLimit()) {
 			final int k = nextToSubmit++;
 			inFlight.add(pool.submit(() -> decodeChunk(k)));
@@ -317,6 +369,12 @@ public final class RapidGzipInputStream extends InputStream {
 	// For tests: chunks used as decoded speculatively, and sequential decodes when speculation failed
 	int speculativeChunks = 0;
 	int sequentialDecodes = 0;
+	// For tests: BGZF batches decoded, whether speculation was given up, and whether the
+	// sequential native decoder was used
+	int bgzfBatches = 0;
+	boolean gaveUp = false;
+	boolean nativeTail = false;
+	static final int GIVE_UP_AFTER = 4;
 
 	/**
 	 * Takes the next chunk in order: a speculative one if it starts where the
@@ -324,6 +382,19 @@ public final class RapidGzipInputStream extends InputStream {
 	 * of the next one, and its markers are resolved on the pool.
 	 */
 	private void orderNext () throws IOException {
+		if (gaveUp) {
+			// Decode sequentially, at most a chunk at a time, up to the end of the current member;
+			// what follows is decoded by the native decoder once this output is read
+			sequentialDecodes++;
+			DeflateDecoder decoder = new DeflateDecoder(new BitReader(source, SEGMENT_SIZE)).stopAtMemberEnd();
+			Chunk chunk = decoder.decode(expectedBit, expectedBit + (long) chunkSize * 8, window, sizeHint());
+			addOrdered(chunk);
+			if (decoder.stoppedAtMemberEnd) {
+				finished = true;
+				tailStart = chunk.endBit >>> 3;
+			}
+			return;
+		}
 		if (nextChunk >= chunkCount) {
 			// All chunks used or dropped but the data hasn't ended: decode the rest
 			addOrdered(decodeSequentially(Long.MAX_VALUE));
@@ -334,6 +405,7 @@ public final class RapidGzipInputStream extends InputStream {
 		// The correctness check: decoding the known stream reached exactly this chunk's
 		// start, so it's a real block boundary and its output is what a sequential decoder gives
 		if (chunk != null && chunk.startBit == expectedBit) {
+			droppedInARow = 0;
 			nextChunk++;
 			if (nextChunk > 1) speculativeChunks++;
 			addOrdered(chunk);
@@ -354,7 +426,141 @@ public final class RapidGzipInputStream extends InputStream {
 		}
 		else {
 			nextChunk++;
+			if (++droppedInARow >= GIVE_UP_AFTER) giveUp();
 		}
+	}
+
+	/**
+	 * Stops speculating: the chunks in flight are cancelled (a worker still decoding one
+	 * finishes it, and its result is dropped) and no more are submitted. Without
+	 * interrupting the workers: one interrupted in a FileChannel read closes the channel,
+	 * which the rest of the data is still read from.
+	 */
+	private void giveUp () {
+		debug(GIVE_UP_AFTER + " chunks in a row could not be decoded in parallel, from byte " + (expectedBit >>> 3)
+				+ " of " + fileSize + ", decoding sequentially (zlib from the next member)");
+		gaveUp = true;
+		for (Future<Chunk> future : inFlight) future.cancel(false);
+		inFlight.clear();
+	}
+
+	// --- BGZF ---
+
+	// Batch output above this is decoded sequentially instead (a BGZF member holds up to 64KB)
+	private static final int MAX_BATCH_OUTPUT = 256 << 20;
+
+	/**
+	 * Puts the next members in batches of about chunkSize compressed bytes, by reading
+	 * each one's BSIZE, until maxInFlight batches are queued. Stops for good at the first
+	 * member which isn't BGZF, or is cut short: tailStart is then its start.
+	 */
+	private void submitBatches () throws IOException {
+		while (!membersEnded && batches.size() < maxInFlight) {
+			long start = nextMember;
+			long end = start;
+			while (end - start < chunkSize) {
+				byte [] header = readAt(end, HEADER_SLACK);
+				int length = Bgzf.memberLength(header, 0, header.length);
+				if (length < 0 || end + length > fileSize) {
+					membersEnded = true;
+					break;
+				}
+				end += length;
+			}
+			nextMember = end;
+			if (end > start) {
+				final long from = start, to = end;
+				batches.add(new Batch(from, to, pool.submit(() -> decodeBatch(from, to))));
+			}
+		}
+	}
+
+	/**
+	 * Decodes the members in [start, end) with native zlib, on a worker thread. Each must
+	 * end exactly where its BSIZE says, with the size and CRC32 its trailer gives; anything
+	 * else throws, and the batch is then decoded sequentially without BSIZE.
+	 */
+	private Output decodeBatch (long start, long end) throws IOException {
+		int size = (int) (end - start);
+		byte [] in = readAt(start, size);
+		if (in.length != size) throw new EOFException();
+		long total = 0;
+		for (int p = 0, length; p < size; p += length) {
+			length = Bgzf.memberLength(in, p, size);
+			if (length < 0 || p + length > size) throw new ZipException("Invalid BGZF member");
+			total += readInt(in, p + length - 4) & 0xFFFFFFFFL;
+		}
+		if (total > MAX_BATCH_OUTPUT) throw new ZipException("BGZF batch too large");
+		// One more byte than the output, to check that no member decodes to more than its size
+		byte [] out = new byte[(int) total + 1];
+		Inflater inflater = inflaters.get();
+		CRC32 crc = new CRC32();
+		int o = 0;
+		for (int p = 0; p < size; ) {
+			int length = Bgzf.memberLength(in, p, size);
+			int header = Bgzf.headerLength(in, p, size);
+			int expectedSize = readInt(in, p + length - 4);
+			inflater.reset();
+			inflater.setInput(in, p + header, length - header - 8);
+			int got = 0;
+			try {
+				while (!inflater.finished() && got <= expectedSize) {
+					int n = inflater.inflate(out, o + got, expectedSize + 1 - got);
+					if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) break;
+					got += n;
+				}
+			}
+			catch (DataFormatException e) {
+				throw new ZipException(e.getMessage());
+			}
+			if (!inflater.finished() || inflater.getRemaining() != 0 || got != expectedSize) throw new ZipException("Invalid BGZF member");
+			crc.reset();
+			crc.update(out, o, got);
+			if ((int) crc.getValue() != readInt(in, p + length - 8)) throw new ZipException("Corrupt GZIP trailer");
+			o += got;
+			p += length;
+		}
+		return new Output(out, o);
+	}
+
+	private static int readInt (byte [] data, int p) {
+		return (data[p] & 0xFF) | (data[p+1] & 0xFF) << 8 | (data[p+2] & 0xFF) << 16 | (data[p+3] & 0xFF) << 24;
+	}
+
+	/**
+	 * Queues the output of the next batch, or returns false when there are none left.
+	 * A batch that failed, and any after it, are left to the sequential native decoder,
+	 * which gives what GZIPInputStream gives, including any error.
+	 */
+	private boolean fillBgzf () throws IOException {
+		if (batches.isEmpty()) submitBatches();
+		Batch batch = batches.poll();
+		if (batch == null) {
+			if (tailStart < 0) tailStart = nextMember;
+			return false;
+		}
+		Output output;
+		try {
+			output = batch.output().get();
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new java.io.InterruptedIOException();
+		}
+		catch (ExecutionException e) {
+			if (e.getCause() instanceof Error) throw (Error) e.getCause();
+			for (Batch b : batches) b.output().cancel(false);
+			batches.clear();
+			membersEnded = true;
+			tailStart = batch.start();
+			debug("BGZF members at byte " + tailStart + " failed to decode in parallel (" + e.getCause() + "), decoding the rest sequentially with zlib");
+			return false;
+		}
+		bgzfBatches++;
+		bgzfPosition = batch.end();
+		addSegment(output.data(), 0, output.length());
+		submitBatches();
+		return true;
 	}
 
 	/**
@@ -375,6 +581,12 @@ public final class RapidGzipInputStream extends InputStream {
 
 	/** Queues the output of the next chunk(s), returns false at the end. */
 	private boolean fill () throws IOException {
+		if (bgzf) {
+			while (segments.isEmpty()) {
+				if (!fillBgzf()) return false;
+			}
+			return true;
+		}
 		while (segments.isEmpty()) {
 			// Keep the pipeline busy, waiting for a speculative chunk only if there's nothing else to do
 			while (!finished && ordered.size() < inFlightLimit()
@@ -467,10 +679,19 @@ public final class RapidGzipInputStream extends InputStream {
 			throw e;
 		}
 		if (!more) {
-			// The end of the data: stop the workers now rather than at close(), so a
-			// stream that is read to the end but never closed doesn't keep them, nor
-			// keep decoding chunks past trailing non-gzip data
-			pool.shutdownNow();
+			// The end of the data, or of what is decoded in parallel: stop the workers now
+			// rather than at close(), so a stream that is read to the end but never closed
+			// doesn't keep them, nor keep decoding chunks past trailing non-gzip data.
+			// If the rest is decoded sequentially, without interrupting them: a worker
+			// interrupted in a FileChannel read closes the channel, which tail reads.
+			boolean rest = tailStart >= 0 && tailStart < fileSize && tail == null;
+			if (rest) pool.shutdown();
+			else pool.shutdownNow();
+			if (rest) {
+				if (bgzf && bgzfPosition == tailStart) debug("no more BGZF members from byte " + tailStart + " of " + fileSize + ", decoding the rest sequentially with zlib");
+				tail = new InflaterMembers(source, tailStart);
+				nativeTail = true;
+			}
 			return false;
 		}
 		current = segments.poll();
@@ -482,8 +703,11 @@ public final class RapidGzipInputStream extends InputStream {
 
 	@Override
 	public int read () throws IOException {
-		if (current == null || currentPos == currentEnd) {
-			if (!nextSegment()) return -1;
+		if (tail != null || current == null || currentPos == currentEnd) {
+			byte [] one = new byte[1];
+			int n;
+			while ((n = read(one, 0, 1)) == 0) {}
+			return n < 0 ? -1 : one[0] & 0xFF;
 		}
 		return current[currentPos++] & 0xFF;
 	}
@@ -492,13 +716,27 @@ public final class RapidGzipInputStream extends InputStream {
 	public int read (byte [] b, int off, int len) throws IOException {
 		java.util.Objects.checkFromIndexSize(off, len, b.length);
 		if (len == 0) return 0;
+		if (tail != null) return readTail(b, off, len);
 		if (current == null || currentPos == currentEnd) {
-			if (!nextSegment()) return -1;
+			if (!nextSegment()) return tail == null ? -1 : readTail(b, off, len);
 		}
 		int n = Math.min(len, currentEnd - currentPos);
 		System.arraycopy(current, currentPos, b, off, n);
 		currentPos += n;
 		return n;
+	}
+
+	// Once all the output decoded in parallel has been read: the native decoder's output
+	private int readTail (byte [] b, int off, int len) throws IOException {
+		if (closed) throw new IOException("Stream closed");
+		if (failure != null) throw failure;
+		try {
+			return tail.read(b, off, len);
+		}
+		catch (IOException e) {
+			failure = e;
+			throw e;
+		}
 	}
 
 	/**
@@ -507,6 +745,9 @@ public final class RapidGzipInputStream extends InputStream {
 	 * Can be called from any thread.
 	 */
 	public long compressedPosition () {
+		InflaterMembers t = tail;
+		if (t != null) return Math.min(fileSize, t.position());
+		if (bgzf) return Math.min(fileSize, bgzfPosition);
 		return Math.min(fileSize, expectedBit >>> 3);
 	}
 
@@ -530,8 +771,10 @@ public final class RapidGzipInputStream extends InputStream {
 		if (closed) return;
 		closed = true;
 		pool.shutdownNow();
+		if (tail != null) tail.close();
 		segments.clear();
 		ordered.clear();
+		batches.clear();
 		segmentRanges.clear();
 		current = null;
 		if (closeChannel) channel.close();

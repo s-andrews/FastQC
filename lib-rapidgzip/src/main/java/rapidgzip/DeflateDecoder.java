@@ -88,8 +88,18 @@ final class DeflateDecoder {
 	private final byte [] codeLengths = new byte[320];
 	private final byte [] precodeLengths = new byte[19];
 
+	// Stop right after the trailer of the first member that ends, at the byte aligned start
+	// of what follows it, rather than decoding the next header inline
+	private boolean stopAtMemberEnd = false;
+	boolean stoppedAtMemberEnd = false;
+
 	DeflateDecoder (BitReader in) {
 		this.in = in;
+	}
+
+	DeflateDecoder stopAtMemberEnd () {
+		stopAtMemberEnd = true;
+		return this;
 	}
 
 	/**
@@ -145,6 +155,10 @@ final class DeflateDecoder {
 				// Checked by the reader, which sees the output in order. The output decoded so
 				// far stays the window of the next member, which valid data never references.
 				addMemberEnd(crc, size);
+				if (stopAtMemberEnd) {
+					stoppedAtMemberEnd = true;
+					break;
+				}
 				if (in.atEnd() || !GzipHeader.skip(in)) {
 					// Like GZIPInputStream, anything after the last member that isn't one is ignored
 					endOfData = true;

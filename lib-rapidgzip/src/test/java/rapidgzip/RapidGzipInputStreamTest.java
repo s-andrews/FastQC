@@ -2,6 +2,7 @@ package rapidgzip;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -119,6 +120,30 @@ public class RapidGzipInputStreamTest {
 		return out.toByteArray();
 	}
 
+	/**
+	 * BGZF, as written by bgzip and bcl2fastq: members of up to memberSize input bytes,
+	 * each with a BC extra subfield holding its total size - 1, then the empty EOF member.
+	 */
+	static byte [] bgzf (byte [] data, int memberSize) {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		int pos = 0;
+		do {
+			byte [] part = java.util.Arrays.copyOfRange(data, pos, Math.min(data.length, pos + memberSize));
+			out.writeBytes(bgzfMember(part));
+			pos += memberSize;
+		} while (pos < data.length);
+		out.writeBytes(bgzfMember(new byte[0]));
+		return out.toByteArray();
+	}
+
+	static byte [] bgzfMember (byte [] data) {
+		byte [] member = gzip(data, 6, Deflater.DEFAULT_STRATEGY, 0, 4, new byte [] { 'B', 'C', 2, 0, 0, 0 });
+		// BSIZE, after the 10 byte header, XLEN and the subfield's SI1, SI2 and SLEN
+		member[16] = (byte) (member.length - 1);
+		member[17] = (byte) ((member.length - 1) >>> 8);
+		return member;
+	}
+
 	static void writeInt (ByteArrayOutputStream out, int value) {
 		for (int i = 0; i < 4; i++) out.write(value >>> (8 * i));
 	}
@@ -188,6 +213,7 @@ public class RapidGzipInputStreamTest {
 			// About 4MB compressed in 64KB chunks: all but a few should be decoded in parallel
 			assertTrue(in.speculativeChunks > 40, "speculative chunks: " + in.speculativeChunks);
 			assertTrue(in.sequentialDecodes < 5, "sequential decodes: " + in.sequentialDecodes);
+			assertFalse(in.gaveUp);
 		}
 	}
 
@@ -237,6 +263,114 @@ public class RapidGzipInputStreamTest {
 			out.writeBytes(gzip(java.util.Arrays.copyOfRange(data, pos, Math.min(data.length, pos + 65280)), 6, Deflater.DEFAULT_STRATEGY, 0, 4, new byte [] { 'B', 'C', 2, 0, 0, 0 }));
 		}
 		check(out.toByteArray());
+	}
+
+	@Test
+	public void testBgzf () throws IOException {
+		check(bgzf(fastq(20_000, 16), 65280));
+		check(bgzf(fastq(2_000, 17), 1000));
+		check(bgzf(new byte[0], 65280));
+	}
+
+	@Test
+	public void testBgzfIsDecodedInParallel () throws IOException {
+		// Each member is one final block, which the block finder doesn't look for: BGZF
+		// is split at its members instead, without any sequential decode
+		byte [] data = fastq(50_000, 18);
+		try (RapidGzipInputStream in = new RapidGzipInputStream(write(bgzf(data, 65280)), 4, MIN_CHUNK)) {
+			assertArrayEquals(data, in.readAllBytes());
+			assertTrue(in.bgzfBatches > 40, "BGZF batches: " + in.bgzfBatches);
+			assertEquals(0, in.sequentialDecodes);
+			assertFalse(in.nativeTail, "decoded by the sequential native decoder");
+		}
+	}
+
+	@Test
+	public void testBgzfThenOtherMembers () throws IOException {
+		// The batches stop at the first member without a BC subfield, the rest is decoded sequentially
+		byte [] gz = concat(bgzf(fastq(10_000, 19), 65280), gzip(fastq(5_000, 20), 6, Deflater.DEFAULT_STRATEGY, 0), bgzf(fastq(1_000, 21), 65280));
+		check(gz);
+		try (RapidGzipInputStream in = new RapidGzipInputStream(write(gz), 4, MIN_CHUNK)) {
+			assertArrayEquals(jdk(gz), in.readAllBytes());
+			assertTrue(in.bgzfBatches > 0 && in.nativeTail);
+		}
+	}
+
+	@Test
+	public void testOtherMembersThenBgzf () throws IOException {
+		check(concat(gzip(fastq(5_000, 22), 6, Deflater.DEFAULT_STRATEGY, 0), bgzf(fastq(10_000, 23), 65280)));
+	}
+
+	@Test
+	public void testBgzfWithWrongBlockSize () throws IOException {
+		// A BSIZE one byte too long makes its batch fail to decode: from there it's decoded
+		// sequentially without BSIZE, which gives what GZIPInputStream does
+		byte [] gz = bgzf(fastq(20_000, 24), 65280);
+		int member = 0;
+		for (int i = 0; i < 20; i++) member += (gz[member + 16] & 0xFF | (gz[member + 17] & 0xFF) << 8) + 1;
+		gz[member + 16]++;
+		check(gz);
+	}
+
+	@Test
+	public void testBgzfCorruptCrc () throws IOException {
+		byte [] gz = bgzf(fastq(20_000, 25), 65280);
+		int member = 0;
+		for (int i = 0; i < 20; i++) member += (gz[member + 16] & 0xFF | (gz[member + 17] & 0xFF) << 8) + 1;
+		// The CRC32 of member 19, in the trailer just before member 20
+		gz[member - 8] ^= 1;
+		Path file = write(gz);
+		assertThrows(ZipException.class, () -> readAll(new RapidGzipInputStream(file, 4, MIN_CHUNK)));
+	}
+
+	@Test
+	public void testBgzfTruncated () throws IOException {
+		byte [] gz = bgzf(fastq(20_000, 26), 65280);
+		for (int cut : new int [] { gz.length - 29, gz.length / 2, 40 }) {
+			Path file = write(java.util.Arrays.copyOf(gz, cut));
+			assertThrows(IOException.class, () -> readAll(new RapidGzipInputStream(file, 4, MIN_CHUNK)), "cut at " + cut);
+		}
+	}
+
+	@Test
+	public void testGivesUpSpeculatingOnUntaggedSmallMembers () throws IOException {
+		// Small members without a BC subfield: speculation fails on every chunk, so after a
+		// few it stops, and the rest is decoded with the native decoder. Small enough
+		// that each is a single final block, as 64KB of real FASTQ usually is
+		byte [] data = fastq(50_000, 27);
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		for (int pos = 0; pos < data.length; pos += 8000) {
+			out.writeBytes(gzip(java.util.Arrays.copyOfRange(data, pos, Math.min(data.length, pos + 8000)), 6, Deflater.DEFAULT_STRATEGY, 0));
+		}
+		check(out.toByteArray());
+		try (RapidGzipInputStream in = new RapidGzipInputStream(write(out.toByteArray()), 4, MIN_CHUNK)) {
+			assertArrayEquals(data, in.readAllBytes());
+			assertTrue(in.gaveUp && in.nativeTail, "gaveUp=" + in.gaveUp + " nativeTail=" + in.nativeTail + " speculative=" + in.speculativeChunks + " sequential=" + in.sequentialDecodes);
+			assertTrue(in.sequentialDecodes <= RapidGzipInputStream.GIVE_UP_AFTER + 1, "sequential decodes: " + in.sequentialDecodes);
+		}
+	}
+
+	@Test
+	public void testGivesUpSpeculatingOnASingleMember () throws IOException {
+		// Only stored blocks (level 0), which the block finder doesn't look for: decoded
+		// sequentially without speculating any more
+		byte [] data = fastq(20_000, 28);
+		byte [] gz = gzip(data, 0, Deflater.DEFAULT_STRATEGY, 0);
+		try (RapidGzipInputStream in = new RapidGzipInputStream(write(gz), 4, MIN_CHUNK)) {
+			assertArrayEquals(data, in.readAllBytes());
+			assertTrue(in.gaveUp);
+		}
+	}
+
+	@Test
+	public void testDoesNotGiveUpOnSyncFlushes () throws IOException {
+		// pigz flushes every 128KB: chunks are reached a block late, but still used
+		byte [] data = fastq(50_000, 29);
+		try (RapidGzipInputStream in = new RapidGzipInputStream(write(gzip(data, 6, Deflater.DEFAULT_STRATEGY, 128 << 10)), 4, MIN_CHUNK)) {
+			assertArrayEquals(data, in.readAllBytes());
+			assertFalse(in.gaveUp);
+			assertTrue(in.speculativeChunks > 40, "speculative chunks: " + in.speculativeChunks);
+		}
 	}
 
 	@Test
