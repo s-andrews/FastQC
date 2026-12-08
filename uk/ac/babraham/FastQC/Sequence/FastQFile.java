@@ -246,7 +246,7 @@ public class FastQFile implements SequenceFile {
 				if (seq == null) throw new IOException("No more data, expected sequence, at line "+lineNumber);
 				++lineNumber;
 				// Then another id which we don't need
-				midLine = br.readLineUnlessStartsWith('+');
+				midLine = br.readLine('+');
 				if (midLine == null) throw new IOException("No more data, expected midline, at line "+lineNumber);
 				++lineNumber;
 				// Skipped (not copied) if it starts with '+'; anything else, empty included, is an error

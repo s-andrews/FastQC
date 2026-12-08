@@ -59,7 +59,7 @@ class ByteLineReader {
 	}
 
 	/**
-	 * Returned by readLineUnlessStartsWith for a line it skipped. Compared by identity:
+	 * Returned by readLine(skipIfFirst) for a line it skipped. Compared by identity:
 	 * an empty line read is a different, new empty array.
 	 */
 	static final byte [] SKIPPED = new byte[0];
@@ -74,13 +74,9 @@ class ByteLineReader {
 	 * SKIPPED, else returns it like readLine. Avoids copying lines we don't need,
 	 * such as the '+' line of every FASTQ record.
 	 */
-	byte [] readLineUnlessStartsWith (char first) throws IOException {
-		return readLine(first);
-	}
-
 	// skipIfFirst is compared with the line's first byte as 0-255 (bytes are signed,
 	// so unmasked a 0xFF byte would equal -1); readLine passes -1, matching none
-	private byte [] readLine (int skipIfFirst) throws IOException {
+	byte [] readLine (int skipIfFirst) throws IOException {
 		// Bytes from pos already known to hold no line end, so that after a
 		// fill the search resumes where it stopped instead of rescanning
 		int scanned = 0;
