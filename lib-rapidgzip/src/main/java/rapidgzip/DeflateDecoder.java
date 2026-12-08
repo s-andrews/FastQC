@@ -470,9 +470,9 @@ final class DeflateDecoder {
 
 	/**
 	 * Byte mode decoding to the end of the block, as decodeChars: the window is known,
-	 * as in a plain inflater. Always returns true, at the end of the block.
+	 * as in a plain inflater.
 	 */
-	private boolean decodeBytes (int [] lit, int [] dist) throws IOException {
+	private void decodeBytes (int [] lit, int [] dist) throws IOException {
 		byte [] out = bytes;
 		int op = bytePos;
 		BitReader in = this.in;
@@ -519,7 +519,7 @@ final class DeflateDecoder {
 					continue;
 				}
 				if (symbol == 256) {
-					return true;
+					return;
 				}
 				symbol -= 257;
 				if (symbol >= 29) throw new DataFormatError("Invalid literal/length code");
