@@ -24,7 +24,7 @@ def member(data):
     bsize = 18 + len(body) + 8 - 1
     header = (b'\x1f\x8b\x08\x04' + b'\x00' * 4 + b'\x00\xff'
               + struct.pack('<H', 6) + b'BC' + struct.pack('<HH', 2, bsize))
-    return header + body + struct.pack('<II', zlib.crc32(data) & 0xffffffff, len(data) & 0xffffffff)
+    return header + body + struct.pack('<II', zlib.crc32(data) & 0xffffffff, len(data))
 
 
 def main(src, dst):

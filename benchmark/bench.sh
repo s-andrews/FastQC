@@ -149,10 +149,8 @@ profile_java() {
 }
 
 java_classpath() {
-  local jars
-  jars=$(ls "$REPO_DIR"/*.jar | tr '\n' ':')
   # classes first, then the repo root for Templates/Configuration resources
-  echo "$CLASSES_DIR:$REPO_DIR:$jars"
+  echo "$CLASSES_DIR:$REPO_DIR:$(printf '%s:' "$REPO_DIR"/*.jar)"
 }
 
 compile_java() {

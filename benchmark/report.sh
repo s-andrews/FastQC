@@ -39,7 +39,7 @@ make_dist() {
   git -C "$REPO_DIR" worktree remove --force "$wt" 2>/dev/null || true
   git -C "$REPO_DIR" worktree add -q --detach "$wt" "$commit"
   (cd "$wt" && find uk net org $( [[ -d lib-rapidgzip/src/main/java ]] && echo lib-rapidgzip/src/main/java ) -name '*.java' > "$dir/.sources" \
-    && javac -nowarn -Xlint:none -encoding UTF-8 -d "$dir" -cp "$(ls "$REPO_DIR"/*.jar | tr '\n' ':')" @"$dir/.sources" 2>&1 | grep -v '^Note:' >&2 || true)
+    && javac -nowarn -Xlint:none -encoding UTF-8 -d "$dir" -cp "$(printf '%s:' "$REPO_DIR"/*.jar)" @"$dir/.sources" 2>&1 | grep -v '^Note:' >&2 || true)
   (cd "$wt" && find uk net org -type f ! -name '*.java' | while read -r f; do mkdir -p "$dir/$(dirname "$f")"; cp "$f" "$dir/$f"; done)
   cp -R "$wt/Configuration" "$wt/Templates" "$wt/fastqc" "$dir/"
   cp "$REPO_DIR"/*.jar "$dir/"
@@ -55,7 +55,7 @@ command_for() {
   case "$tool" in
     java012) echo "fastqc --quiet --outdir $out $file" ;;
     master|opt) echo "python3 $DIST_DIR/$tool/fastqc --quiet --outdir $out $file" ;;
-    optbest) echo "java -Xmx512m -XX:+ExitOnOutOfMemoryError -Djava.awt.headless=true -Dfastqc.quiet=true -Dfastqc.output_dir=$out -cp $DIST_DIR/opt:$(ls "$REPO_DIR"/*.jar | tr '\n' ':') uk.ac.babraham.FastQC.FastQCApplication $file" ;;
+    optbest) echo "java -Xmx512m -XX:+ExitOnOutOfMemoryError -Djava.awt.headless=true -Dfastqc.quiet=true -Dfastqc.output_dir=$out -cp $DIST_DIR/opt:$(printf '%s:' "$REPO_DIR"/*.jar) uk.ac.babraham.FastQC.FastQCApplication $file" ;;
     rust) echo "$RUST_BIN --quiet -o $out $file" ;;
   esac
 }
