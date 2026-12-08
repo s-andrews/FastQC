@@ -224,7 +224,6 @@ public class AnalysisRunner implements Runnable {
 		};
 		final SequenceFormatException[] readerError = { null };
 		final AtomicReference<Throwable> processorError = new AtomicReference<Throwable>();
-		final int[] seqCountHolder = { 0 };
 
 		Thread reader = new Thread(() -> {
 			int readerSeqCount = 0;
@@ -266,7 +265,6 @@ public class AnalysisRunner implements Runnable {
 				Thread.currentThread().interrupt();
 			}
 			finally {
-				seqCountHolder[0] = readerSeqCount;
 				// Must always release the reader's count or processors block on take() forever.
 				finishIfDone.run();
 			}
@@ -335,8 +333,6 @@ public class AnalysisRunner implements Runnable {
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 		}
-
-		int seqCount = seqCountHolder[0];
 
 		if (readerError[0] != null) {
 			i = listeners.iterator();
