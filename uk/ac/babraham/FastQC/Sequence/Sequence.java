@@ -33,9 +33,8 @@ public class Sequence {
 	// Bases (upper case) and qualities, one byte per position
 	private final byte [] bases;
 	private final byte [] qualities;
-	// The strings this was created from, if it was
+	// The sequence string this was created from, if it was
 	private final String sequence;
-	private final String quality;
 	private final String id;
 	private SequenceFile file;
 	private String colorspace;
@@ -45,7 +44,6 @@ public class Sequence {
 		this.id = id;
 		this.file = file;
 		this.sequence = sequence.toUpperCase();
-		this.quality = quality;
 		this.bases = toBytes(this.sequence);
 		this.qualities = toBytes(quality);
 		this.colorspace = null;
@@ -56,7 +54,6 @@ public class Sequence {
 		this.id = id;
 		this.file = file;
 		this.sequence = sequence;
-		this.quality = quality;
 		this.bases = toBytes(sequence);
 		this.qualities = toBytes(quality);
 		this.colorspace = colorspace;
@@ -72,7 +69,6 @@ public class Sequence {
 		this.bases = bases;
 		this.qualities = qualities;
 		this.sequence = null;
-		this.quality = null;
 		this.colorspace = null;
 		this.isFiltered = false;
 	}
@@ -115,10 +111,6 @@ public class Sequence {
 	
 	public String getColorspace () {
 		return colorspace;
-	}
-	
-	public String getQualityString () {
-		return quality != null ? quality : new String(qualities, StandardCharsets.ISO_8859_1);
 	}
 	
 	public String getID () {
