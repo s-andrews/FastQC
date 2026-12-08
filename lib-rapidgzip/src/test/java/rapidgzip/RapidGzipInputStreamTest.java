@@ -3,6 +3,7 @@ package rapidgzip;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -281,7 +282,7 @@ public class RapidGzipInputStreamTest {
 			assertArrayEquals(data, in.readAllBytes());
 			assertTrue(in.bgzfBatches > 40, "BGZF batches: " + in.bgzfBatches);
 			assertEquals(0, in.sequentialDecodes);
-			assertFalse(in.nativeTail, "decoded by the sequential native decoder");
+			assertNull(in.tail, "decoded by the sequential native decoder");
 		}
 	}
 
@@ -292,7 +293,7 @@ public class RapidGzipInputStreamTest {
 		check(gz);
 		try (RapidGzipInputStream in = new RapidGzipInputStream(write(gz), 4, MIN_CHUNK)) {
 			assertArrayEquals(jdk(gz), in.readAllBytes());
-			assertTrue(in.bgzfBatches > 0 && in.nativeTail);
+			assertTrue(in.bgzfBatches > 0 && in.tail != null);
 		}
 	}
 
@@ -345,7 +346,7 @@ public class RapidGzipInputStreamTest {
 		check(out.toByteArray());
 		try (RapidGzipInputStream in = new RapidGzipInputStream(write(out.toByteArray()), 4, MIN_CHUNK)) {
 			assertArrayEquals(data, in.readAllBytes());
-			assertTrue(in.gaveUp && in.nativeTail, "gaveUp=" + in.gaveUp + " nativeTail=" + in.nativeTail + " speculative=" + in.speculativeChunks + " sequential=" + in.sequentialDecodes);
+			assertTrue(in.gaveUp && in.tail != null, "gaveUp=" + in.gaveUp + " tail=" + in.tail + " speculative=" + in.speculativeChunks + " sequential=" + in.sequentialDecodes);
 			assertTrue(in.sequentialDecodes <= RapidGzipInputStream.GIVE_UP_AFTER + 1, "sequential decodes: " + in.sequentialDecodes);
 		}
 	}

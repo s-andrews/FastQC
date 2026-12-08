@@ -84,7 +84,7 @@ public final class RapidGzipInputStream extends InputStream {
 	// Compressed bytes per chunk: small enough to bound memory in marker mode (see
 	// the constructor), large enough that block finding and the sequential
 	// fallbacks are a small part of the work.
-	public static final int DEFAULT_CHUNK_SIZE = 1 << 20;
+	static final int DEFAULT_CHUNK_SIZE = 1 << 20;
 
 	// Bytes read from the file at a time by each BitReader
 	private static final int SEGMENT_SIZE = 256 << 10;
@@ -102,7 +102,7 @@ public final class RapidGzipInputStream extends InputStream {
 	private void debug (String message) {
 		if (DEBUG) System.err.println("rapidgzip: " + name + ": " + message);
 	}
-	private final boolean closeChannel;
+
 	private final long fileSize;
 	private final int chunkSize;
 	private final int chunkCount;
@@ -160,7 +160,7 @@ public final class RapidGzipInputStream extends InputStream {
 	private int droppedInARow = 0;
 	// The rest of the data from tailStart, a member start, is decoded by tail once the output before it is read
 	private long tailStart = -1;
-	private volatile InflaterMembers tail = null;
+	volatile InflaterMembers tail = null;
 
 	/**
 	 * Opens a gzip file, checks its first header and starts decoding the first
@@ -170,11 +170,11 @@ public final class RapidGzipInputStream extends InputStream {
 	 * @throws EOFException if the file is empty
 	 */
 	public RapidGzipInputStream (Path file, int threads) throws IOException {
-		this(open(file, threads, DEFAULT_CHUNK_SIZE), true, threads, DEFAULT_CHUNK_SIZE, file.toString());
+		this(file, threads, DEFAULT_CHUNK_SIZE);
 	}
 
-	public RapidGzipInputStream (Path file, int threads, int chunkSize) throws IOException {
-		this(open(file, threads, chunkSize), true, threads, chunkSize, file.toString());
+	RapidGzipInputStream (Path file, int threads, int chunkSize) throws IOException {
+		this(open(file, threads, chunkSize), threads, chunkSize, file.toString());
 	}
 
 	// Checks the arguments before opening the file, so that bad ones don't leak it
@@ -184,15 +184,14 @@ public final class RapidGzipInputStream extends InputStream {
 		return FileChannel.open(file, StandardOpenOption.READ);
 	}
 
-	private RapidGzipInputStream (FileChannel channel, boolean closeChannel, int threads, int chunkSize, String name) throws IOException {
+	private RapidGzipInputStream (FileChannel channel, int threads, int chunkSize, String name) throws IOException {
 		this.channel = channel;
 		this.name = name;
-		this.closeChannel = closeChannel;
 		try {
 			this.fileSize = channel.size();
 		}
 		catch (IOException e) {
-			if (closeChannel) channel.close();
+			channel.close();
 			throw e;
 		}
 		this.chunkSize = chunkSize;
@@ -216,7 +215,7 @@ public final class RapidGzipInputStream extends InputStream {
 			bgzf = Bgzf.memberLength(first, 0, first.length) > 0;
 		}
 		catch (IOException e) {
-			if (closeChannel) channel.close();
+			channel.close();
 			throw e;
 		}
 		expectedBit = firstBlockBit;
@@ -353,15 +352,7 @@ public final class RapidGzipInputStream extends InputStream {
 	}
 
 	/** A chunk in order, with its markers being resolved. */
-	private static final class Ordered {
-		final Chunk chunk;
-		final Future<byte []> resolved;
-
-		Ordered (Chunk chunk, Future<byte []> resolved) {
-			this.chunk = chunk;
-			this.resolved = resolved;
-		}
-	}
+	private record Ordered (Chunk chunk, Future<byte []> resolved) {}
 
 	// Chunks put in order, waiting for their markers to be resolved and to be read
 	private final ArrayDeque<Ordered> ordered = new ArrayDeque<Ordered>();
@@ -369,11 +360,9 @@ public final class RapidGzipInputStream extends InputStream {
 	// For tests: chunks used as decoded speculatively, and sequential decodes when speculation failed
 	int speculativeChunks = 0;
 	int sequentialDecodes = 0;
-	// For tests: BGZF batches decoded, whether speculation was given up, and whether the
-	// sequential native decoder was used
+	// For tests: BGZF batches decoded, and whether speculation was given up
 	int bgzfBatches = 0;
 	boolean gaveUp = false;
-	boolean nativeTail = false;
 	static final int GIVE_UP_AFTER = 4;
 
 	/**
@@ -596,7 +585,7 @@ public final class RapidGzipInputStream extends InputStream {
 			Ordered next = ordered.poll();
 			if (next == null) return false;
 			submitChunks();
-			emit(next.chunk, get(next.resolved));
+			emit(next.chunk(), get(next.resolved()));
 		}
 		return true;
 	}
@@ -690,7 +679,6 @@ public final class RapidGzipInputStream extends InputStream {
 			if (rest) {
 				if (bgzf && bgzfPosition == tailStart) debug("no more BGZF members from byte " + tailStart + " of " + fileSize + ", decoding the rest sequentially with zlib");
 				tail = new InflaterMembers(source, tailStart);
-				nativeTail = true;
 			}
 			return false;
 		}
@@ -751,11 +739,6 @@ public final class RapidGzipInputStream extends InputStream {
 		return Math.min(fileSize, expectedBit >>> 3);
 	}
 
-	/** Size of the compressed file in bytes. */
-	public long compressedSize () {
-		return fileSize;
-	}
-
 	@Override
 	public int available () {
 		return current == null ? 0 : currentEnd - currentPos;
@@ -777,7 +760,7 @@ public final class RapidGzipInputStream extends InputStream {
 		batches.clear();
 		segmentRanges.clear();
 		current = null;
-		if (closeChannel) channel.close();
+		channel.close();
 	}
 
 }

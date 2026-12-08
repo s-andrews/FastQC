@@ -19,7 +19,7 @@ final class Bgzf {
 	private static final int FCOMMENT = 16;
 
 	// A BGZF member is at least its 18 byte header, an empty deflate block and the 8 byte trailer
-	static final int MIN_MEMBER = 18 + 2 + 8;
+	private static final int MIN_MEMBER = 18 + 2 + 8;
 
 	private Bgzf () {}
 
