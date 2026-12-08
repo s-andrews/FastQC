@@ -54,6 +54,11 @@ Datasets (same files as the Rust report, from ENA):
 | `small` | first 2M reads of ERR16944282_1 | 227 MB | quick iteration (default) |
 | `aviti` | ERR16944282_1 (Element AVITI) | 510 MB | confirmation |
 | `wes` | SRR7890918_1 (Illumina WES, HCC1395 tumor) | 7.9 GB | final validation |
+| `aviti-bgzf` | ERR16944282_1 recompressed with `bgzip` (needs htslib) | ~520 MB | BGZF, the layout bcl2fastq writes by default |
+
+ENA serves single-member gzip, so the files above never exercise multi-member gzip: BGZF
+(64KB members, each one final deflate block) went unnoticed until a bcl2fastq file ran no
+faster than 0.13.0 with ~70% more CPU (see `perf/gzip-layouts` below).
 
 Machine: Apple Silicon, 15 cores, Corretto 25 (code compiled for Java 21). Each tool runs with its default thread count
 (Java run directly: 1 reader + up to 6 processors per file, plus decompression threads; Rust: up to 6). Prefer CPU time for comparing
@@ -117,6 +122,7 @@ master
 | `perf/memory` | Less allocation per read (skip the `+` line without copying, id kept as bytes and decoded on demand, overrepresented sequences built from the first 50 bytes), 16 read batches in flight instead of 32, `QualityCount` stores only the range of characters seen (per-tile qualities 26 MB → 6.8 MB), lib-rapidgzip reuses its I/O buffers and Huffman tables. |
 | `perf/font-registration` | Don't register the bundled fonts with the `GraphicsEnvironment`, which enumerated every installed font (~150 ms per run). |
 | `perf/launcher-threads` | The launchers no longer pass `-t 4` by default, so a file gets 7 threads capped at the CPUs; GC limited to 4 threads per file processed in parallel instead of 1; `-t` help and warnings updated from 4 to 7 threads per file. WES tumor_1 through the launcher: 42 s → 20 s (Rust 25 s). |
+| `perf/gzip-layouts` | lib-rapidgzip decodes BGZF (a `BC` subfield in the first header) as batches of whole members on the workers with native zlib, and stops speculating after 4 chunks in a row are dropped, decoding the rest with native zlib member after member. Before, BGZF failed speculation on every chunk: FastQC on a BGZF FASTQ was no faster than 0.13.0 with ~20% more CPU (x86 Linux, 4 cores, Java 21, 2.3 GB 150 bp RNA-seq recompressed as BGZF: 0.13.0 90 s / 284 s CPU, before 93 s / 350 s, after 26 s / 95 s; the plain gzip original unchanged at 34 s). `fastqc --debug` reports BGZF and fallbacks. |
 
 ### Step by step (`compare.sh master perf/launcher-threads`, median of 3)
 

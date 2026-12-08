@@ -7,6 +7,7 @@
 #   datasets: small (first 2M reads of aviti, for quick iteration, default)
 #             wes-small (first 4M reads of wes)
 #             aviti (ERR16944282_1, 510 MB) | wes (SRR7890918_1, 7.9 GB, final validation)
+#             aviti-bgzf (aviti recompressed with bgzip: the BGZF layout bcl2fastq writes)
 #
 # Env:
 #   TOOLS=java,rust   tools to run
@@ -59,6 +60,17 @@ fetch_dataset() {
     small) subset="aviti 2000000 ERR16944282_1.2M.fastq.gz" ;;
     wes-small) subset="wes 4000000 SRR7890918_1.4M.fastq.gz" ;;
   esac
+  if [[ "$1" == aviti-bgzf ]]; then
+    # Many small gzip members of one final block each, which speculative decoding can't split
+    file="$DATA_DIR/ERR16944282_1.bgzf.fastq.gz"
+    if [[ ! -f "$file" ]]; then
+      command -v bgzip >/dev/null || { echo "aviti-bgzf needs bgzip (htslib)" >&2; exit 1; }
+      local src; src=$(fetch_dataset aviti)
+      log "Creating $file (aviti recompressed with bgzip)"
+      gunzip -c "$src" | bgzip -c > "$file.tmp" && mv "$file.tmp" "$file"
+    fi
+    echo "$file"; return
+  fi
   if [[ -n "$subset" ]]; then
     read -r from reads name <<< "$subset"
     file="$DATA_DIR/$name"
