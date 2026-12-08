@@ -165,15 +165,10 @@ def get_java_args():
     if options.png:
         java_args.append("-Dfastqc.svg=false")
 
-    # We've found that on systems with large numbers of CPUs, and especially on systems
-    # where IO contention can occur, that the program can consume large amounts of CPU
-    # during parallel garbage collection.  When running with a list of filenames we
-    # limit the GC to 4 threads for each file processed in parallel, which keeps up
-    # with the analysis threads.
-
-    # With up to 7 analysis threads (plus parallel gzip) allocating per file, a
-    # single GC thread lengthens pauses; 4 per file still bounds GC CPU on big hosts.
-    # An explicit -t also caps them, so that -t 1 gets a single GC thread.
+    # On hosts with many CPUs, parallel GC can burn a lot of CPU. When running on a list
+    # of files we use 4 GC threads per file processed in parallel: enough to keep up with
+    # its analysis and gzip threads, one would lengthen pauses. An explicit -t caps them,
+    # so that -t 1 gets a single GC thread.
     if options.files:
         gc_threads = 4 * parallel_files
         if options.threads is not None:
