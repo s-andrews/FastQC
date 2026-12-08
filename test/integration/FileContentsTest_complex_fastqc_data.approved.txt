@@ -1,4 +1,4 @@
-##FastQC	0.13.0
+##FastQC	0.13.1.devel
 >>Basic Statistics	pass
 #Measure	Value
 Filename	complex.fastq
