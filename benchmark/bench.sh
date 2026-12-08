@@ -7,7 +7,7 @@
 #   datasets: small (first 2M reads of aviti, for quick iteration, default)
 #             wes-small (first 4M reads of wes)
 #             aviti (ERR16944282_1, 510 MB) | wes (SRR7890918_1, 7.9 GB, final validation)
-#             aviti-bgzf (aviti recompressed with bgzip: the BGZF layout bcl2fastq writes)
+#             aviti-bgzf (aviti recompressed as BGZF with zlib, by bgzf.py: the layout bcl2fastq writes)
 #
 # Env:
 #   TOOLS=java,rust   tools to run
@@ -64,10 +64,11 @@ fetch_dataset() {
     # Many small gzip members of one final block each, which speculative decoding can't split
     file="$DATA_DIR/ERR16944282_1.bgzf.fastq.gz"
     if [[ ! -f "$file" ]]; then
-      command -v bgzip >/dev/null || { echo "aviti-bgzf needs bgzip (htslib)" >&2; exit 1; }
+      # Not bgzip: built with libdeflate (eg Homebrew's) it splits members into several
+      # blocks, which speculation can split; zlib, like bcl2fastq, writes one block per member
       local src; src=$(fetch_dataset aviti)
-      log "Creating $file (aviti recompressed with bgzip)"
-      gunzip -c "$src" | bgzip -c > "$file.tmp" && mv "$file.tmp" "$file"
+      log "Creating $file (aviti recompressed as BGZF with zlib)"
+      python3 "$BENCH_DIR/bgzf.py" "$src" "$file.tmp" && mv "$file.tmp" "$file"
     fi
     echo "$file"; return
   fi

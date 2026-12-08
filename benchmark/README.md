@@ -54,7 +54,7 @@ Datasets (same files as the Rust report, from ENA):
 | `small` | first 2M reads of ERR16944282_1 | 227 MB | quick iteration (default) |
 | `aviti` | ERR16944282_1 (Element AVITI) | 510 MB | confirmation |
 | `wes` | SRR7890918_1 (Illumina WES, HCC1395 tumor) | 7.9 GB | final validation |
-| `aviti-bgzf` | ERR16944282_1 recompressed with `bgzip` (needs htslib) | ~520 MB | BGZF, the layout bcl2fastq writes by default |
+| `aviti-bgzf` | ERR16944282_1 recompressed as BGZF with zlib (`bgzf.py`) | ~530 MB | BGZF with one deflate block per member, as bcl2fastq writes; `bgzip` built with libdeflate splits members into several blocks and doesn't reproduce it |
 
 ENA serves single-member gzip, so the files above never exercise multi-member gzip: BGZF
 (64KB members, each one final deflate block) went unnoticed until a bcl2fastq file ran no
