@@ -153,8 +153,8 @@ public class FastQCTitlePanel extends JPanel {
 		c.add(website,constraints);
 		constraints.gridy++;
 
-		JLabel copyright = new JLabel("\u00a9 Simon Andrews, Pierre Lindenbaum, Brian Howard, Phil Ewels 2011-26,", JLabel.CENTER);
-		copyright.setFont(FontManager.getFont(Font.PLAIN, 14f));
+		JLabel copyright = new JLabel("\u00a9 Simon Andrews, Pierre Lindenbaum, Brian Howard, Phil Ewels, Paolo Di Tommaso 2011-26", JLabel.CENTER);
+		copyright.setFont(FontManager.getFont(Font.PLAIN, 11f));
 		c.add(copyright,constraints);
 		constraints.gridy++;
 		
@@ -163,7 +163,7 @@ public class FastQCTitlePanel extends JPanel {
 		c.add(copyright2,constraints);
 		constraints.gridy++;
 		
-		JLabel copyright3 = new JLabel("BZip decompression \u00a9Matthew J. Francis, 2011", JLabel.CENTER);
+		JLabel copyright3 = new JLabel("Rapidgzip library \u00a9Maximilian Knespel, 2026", JLabel.CENTER);
 		copyright3.setFont(FontManager.getFont(Font.PLAIN, 10f));
 		c.add(copyright3,constraints);
 		constraints.gridy++;
