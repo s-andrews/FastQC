@@ -26,7 +26,9 @@ positions where the quality was at or above the average for that
 base in the run, and hotter colours indicate that a tile had worse
 qualities than other tiles for that base.  In the example below you
 can see that certain tiles show consistently poor quality.  A good
-plot should be blue all over.
+plot should be blue where observations are available. Grey cells
+indicate positions with no observations for that tile. These cells
+are excluded from the average and reported as NaN in fastqc_data.txt.
 </p>
 <p><img src="per_tile_quality.png" alt="Kmer profiles"></p>
 <p>

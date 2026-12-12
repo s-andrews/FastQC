@@ -112,27 +112,25 @@ public class PerTileQualityScores extends AbstractQCModule {
 		
 		double maxDeviation = 0;
 		
-		double [] averageQualitiesPerGroup = new double[groups.length];
-		
-		for (int t=0;t<tileNumbers.length;t++) {		
-			for (int i=0;i<groups.length;i++) {
-				averageQualitiesPerGroup[i] += means[t][i];
-			}
-		}
-		
-		for (int i=0;i<averageQualitiesPerGroup.length;i++) {
-			averageQualitiesPerGroup[i] /= tileNumbers.length;
-		}
-
 		for (int i=0;i<groups.length;i++) {
+			double total = 0;
+			int observedTiles = 0;
 			for (int t=0;t<tileNumbers.length;t++) {
-				means[t][i] -= averageQualitiesPerGroup[i];
-				if (Math.abs(means[t][i])> maxDeviation) {
-					maxDeviation = Math.abs(means[t][i]);
+				if (!Double.isNaN(means[t][i])) {
+					total += means[t][i];
+					observedTiles++;
 				}
 			}
+
+			if (observedTiles == 0) continue;
+			double average = total / observedTiles;
+			for (int t=0;t<tileNumbers.length;t++) {
+				if (Double.isNaN(means[t][i])) continue;
+				means[t][i] -= average;
+				maxDeviation = Math.max(maxDeviation, Math.abs(means[t][i]));
+			}
 		}
-		
+
 		this.maxDeviation = maxDeviation;
 
 		calculated = true;
@@ -374,7 +372,7 @@ public class PerTileQualityScores extends AbstractQCModule {
 		if (count > 0) {
 			return total/count;
 		}
-		return 0;
+		return Double.NaN;
 
 	}
 
