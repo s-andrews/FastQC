@@ -149,7 +149,9 @@ public class TileGraph extends JPanel {
 	}
 	
 	private Color getColour(int tile, int base) {		
-		return gradient.getColor(0-tileBaseMeans[tile][base], 0, ModuleConfig.getParam("tile", "error"));
+		double deviation = tileBaseMeans[tile][base];
+		if (Double.isNaN(deviation)) return Color.LIGHT_GRAY;
+		return gradient.getColor(-deviation, 0, ModuleConfig.getParam("tile", "error"));
 	}
 
 
