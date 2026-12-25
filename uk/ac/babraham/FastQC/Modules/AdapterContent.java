@@ -159,7 +159,7 @@ public class AdapterContent extends AbstractQCModule {
 		// If the sequence is longer than it was then we need to expand the storage in
 		// all of the adapter objects to account for this.
 		
-		if (sequence.getSequence().length() > longestSequence && sequence.getSequence().length() - longestAdapter > 0) {
+		if (sequence.getSequence().length() > longestSequence && sequence.getSequence().length() - longestAdapter >= 0) {
 			longestSequence = sequence.getSequence().length();
 			for (int a=0;a<adapters.length;a++) {
 				adapters[a].expandLengthTo((longestSequence-longestAdapter)+1);
