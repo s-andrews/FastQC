@@ -127,6 +127,11 @@ public class BAMFile implements SequenceFile {
 			if (onlyMapped && record.getReadUnmappedFlag()) {
 				continue;
 			}
+			// Secondary and supplementary alignments repeat a read which is already in the file,
+			// and can have * instead of the sequence. This isn't a read with a length of 1.
+			else if (record.isSecondaryOrSupplementary() && record.getReadString().equals(SAMRecord.NULL_SEQUENCE_STRING)) {
+				continue;
+			}
 			else {
 				break;
 			}
