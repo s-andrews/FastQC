@@ -19,6 +19,7 @@
  */
 package uk.ac.babraham.FastQC.Analysis;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
@@ -34,14 +35,18 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import uk.ac.babraham.FastQC.FastQCConfig;
 import uk.ac.babraham.FastQC.Modules.BasicStats;
+import uk.ac.babraham.FastQC.Modules.ModuleFactory;
 import uk.ac.babraham.FastQC.Modules.QCModule;
 import uk.ac.babraham.FastQC.Sequence.Sequence;
+import uk.ac.babraham.FastQC.Sequence.SequenceFactory;
 import uk.ac.babraham.FastQC.Sequence.SequenceFile;
 import uk.ac.babraham.FastQC.Sequence.SequenceFormatException;
 
 public class AnalysisRunner implements Runnable {
 
 	private SequenceFile file;
+	// The input to open once the run is given a slot, or null if file was already open
+	private File [] files = null;
 	private QCModule [] modules;
 	private List<AnalysisListener> listeners = new ArrayList<AnalysisListener>();
 	private volatile int percentComplete = 0;
@@ -71,6 +76,18 @@ public class AnalysisRunner implements Runnable {
 		}
 	}
 	
+	/**
+	 * Analyses a group of files which is only opened, along with creating the
+	 * modules, when the run starts. Opening a file starts decompressing it, so
+	 * otherwise every file waiting in the queue would hold an open file, threads
+	 * and decompressed data. If it can't be opened the listeners get
+	 * analysisExceptionReceived with a null file. Start it with startAnalysis().
+	 */
+	public AnalysisRunner (File [] files) {
+		this((SequenceFile)null);
+		this.files = files;
+	}
+
 	public void addAnalysisListener (AnalysisListener l) {
 		if (l != null && !listeners.contains(l)) {
 			listeners.add(l);
@@ -92,8 +109,14 @@ public class AnalysisRunner implements Runnable {
 		AnalysisQueue.getInstance().addToQueue(this);
 	}
 
+	/** Queues a run which opens its own input, see {@link #AnalysisRunner(File[])}. */
+	public void startAnalysis () {
+		AnalysisQueue.getInstance().addToQueue(this);
+	}
+
 	public void run() {
 		try {
+			if (files != null && !open()) return;
 			int numProcessors = AnalysisQueue.getInstance().getProcessorsPerFile();
 			if (numProcessors == 0) {
 				runSequential();
@@ -112,6 +135,28 @@ public class AnalysisRunner implements Runnable {
 			while (i.hasNext()) {
 				i.next().analysisExceptionReceived(file, sfe);
 			}
+		}
+	}
+
+	// Returns false, having told the listeners, if the input can't be opened.
+	private boolean open() {
+		try {
+			file = SequenceFactory.getSequenceFile(files);
+			modules = ModuleFactory.getStandardModuleList();
+			for (int i=0;i<modules.length;i++) {
+				modules[i].reset();
+			}
+			return true;
+		}
+		catch (Throwable t) {
+			SequenceFormatException sfe = new SequenceFormatException(
+					(t instanceof OutOfMemoryError ? "Ran out of memory for " : "Failed to process ")+files[0]);
+			sfe.initCause(t);
+			Iterator<AnalysisListener> i = listeners.iterator();
+			while (i.hasNext()) {
+				i.next().analysisExceptionReceived(null, sfe);
+			}
+			return false;
 		}
 	}
 

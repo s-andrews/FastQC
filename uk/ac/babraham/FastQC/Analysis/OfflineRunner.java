@@ -25,10 +25,8 @@ import java.util.Vector;
 import java.util.concurrent.CountDownLatch;
 
 import uk.ac.babraham.FastQC.FastQCConfig;
-import uk.ac.babraham.FastQC.Modules.ModuleFactory;
 import uk.ac.babraham.FastQC.Modules.QCModule;
 import uk.ac.babraham.FastQC.Report.HTMLReportArchive;
-import uk.ac.babraham.FastQC.Sequence.SequenceFactory;
 import uk.ac.babraham.FastQC.Sequence.SequenceFile;
 import uk.ac.babraham.FastQC.Utilities.CasavaBasename;
 import uk.ac.babraham.FastQC.Utilities.NanoporeBasename;
@@ -169,14 +167,11 @@ public class OfflineRunner implements AnalysisListener {
 				throw new IOException(files[f].getName()+" doesn't exist");
 			}
 		}
-		SequenceFile sequenceFile = SequenceFactory.getSequenceFile(files);			
-						
-		AnalysisRunner runner = new AnalysisRunner(sequenceFile);
-		runner.addAnalysisListener(this);
-			
-		QCModule [] module_list = ModuleFactory.getStandardModuleList();
 
-		runner.startAnalysis(module_list);
+		// Only the names are queued: the files are opened when a slot is free
+		AnalysisRunner runner = new AnalysisRunner(files);
+		runner.addAnalysisListener(this);
+		runner.startAnalysis();
 
 	}	
 	
@@ -221,6 +216,15 @@ public class OfflineRunner implements AnalysisListener {
 	}
 
 	public void analysisExceptionReceived(SequenceFile file, Exception e) {
+		if (file == null) {
+			// It couldn't be opened: the message has its name, the cause what went wrong
+			System.err.println(e.getMessage());
+			e.getCause().printStackTrace();
+			if (e.getCause() instanceof OutOfMemoryError) System.exit(2);
+			somethingFailed = true;
+			filesRemaining.countDown();
+			return;
+		}
 		System.err.println("Failed to process file "+file.name());
 		somethingFailed = true;
 		e.printStackTrace();
