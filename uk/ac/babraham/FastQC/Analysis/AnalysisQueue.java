@@ -22,8 +22,6 @@ package uk.ac.babraham.FastQC.Analysis;
 import java.util.concurrent.LinkedBlockingDeque;
 
 import uk.ac.babraham.FastQC.FastQCConfig;
-import uk.ac.babraham.FastQC.Modules.QCModule;
-import uk.ac.babraham.FastQC.Sequence.SequenceFile;
 
 /**
  * Singleton dispatcher: one thread takes queued AnalysisRunners and starts each
@@ -32,7 +30,7 @@ import uk.ac.babraham.FastQC.Sequence.SequenceFile;
  * instead of polling every 500 ms, which could delay the start of each file by
  * up to half a second.
  */
-public class AnalysisQueue implements Runnable, AnalysisListener{
+public class AnalysisQueue implements Runnable{
 
 	private static AnalysisQueue instance = new AnalysisQueue();
 	
@@ -106,7 +104,7 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 	public void run() {
 
 		while (true) {
-			AnalysisRunner currentRun;
+			final AnalysisRunner currentRun;
 			// Wait for a queued run and a free slot, we're notified when either changes.
 			// The condition is rechecked after each wakeup (spurious wakeups, or a
 			// notify for a change that doesn't free a slot). configure() doesn't
@@ -120,28 +118,25 @@ public class AnalysisQueue implements Runnable, AnalysisListener{
 				usedSlots++;
 				currentRun = queue.removeFirst();
 			}
-			// The lock only covers the handoff; the run (and its callbacks to
-			// analysisComplete, which take the lock) proceeds without it.
-			currentRun.addAnalysisListener(this);
-			Thread t = new Thread(currentRun);
+			// The lock only covers the handoff; the run, which may open its input
+			// first, proceeds without it. The slot is freed exactly once however the
+			// run ends, even if a listener throws, and after its listeners were told.
+			Thread t = new Thread(() -> {
+				try {
+					currentRun.run();
+				}
+				finally {
+					releaseSlot();
+				}
+			});
 			t.start();
 		}
 	}
 
-	// A run finished (or failed, below): free its slot and wake the dispatcher.
-	public synchronized void analysisComplete(SequenceFile file, QCModule[] results) {
+	// A run ended: free its slot and wake the dispatcher.
+	private synchronized void releaseSlot() {
 		usedSlots--;
 		notifyAll();
 	}
 
-	public void analysisUpdated(SequenceFile file, int sequencesProcessed, int percentComplete) {}
-
-	public synchronized void analysisExceptionReceived(SequenceFile file, Exception e) {
-		usedSlots--;
-		notifyAll();
-	}
-
-	public void analysisStarted(SequenceFile file) {}
-	
-	
 }
